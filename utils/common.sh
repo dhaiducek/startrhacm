@@ -59,32 +59,69 @@ function setup_pull_secret() {
   oc set data secret/pull-secret -n openshift-config --from-literal=.dockerconfigjson="$(jq -s '.[1] * .[0]' <<<"${FULL_TOKEN}")"
 }
 
-# Applies ImageDigestMirrorSet for quay.io:443/acm-d
-function setup_image_mirrors() {
+# Build stage-registry mirror set.
+write_mirror_manifest() {
+  local _repo _ocp
   local acmd_mirror=""
-  if [[ "${INCLUDE_ACMD:-false}" == "true" ]]; then
-    acmd_mirror="\"quay.io:443/acm-d\", "
-  fi
 
-  printlog info "Applying ImageDigestMirrorSet"
-  oc apply -f - <<EOF
+  # ACM registry namespaces
+  local _repos=(
+    rhacm2
+    rhacm5
+    multicluster-engine
+    gatekeeper
+  )
+  # ACM external Openshift images
+  local _ocp_repos=(
+    ose-aws-cluster-api-controllers-rhel9
+    ose-baremetal-cluster-api-controllers-rhel9
+    ose-cli-artifacts-rhel9
+    ose-cli-rhel9
+    ose-cluster-api-rhel9
+    ose-configmap-reloader-rhel9
+    ose-kube-rbac-proxy-rhel9
+    ose-oauth-proxy
+    ose-oauth-proxy-rhel9
+  )
+  for _repo in "${_ocp_repos[@]}"; do
+    for _ocp in 4 5; do
+      _repos+=("openshift${_ocp}/${_repo}")
+    done
+  done
+
+  cat <<'EOF'
 apiVersion: config.openshift.io/v1
 kind: ImageDigestMirrorSet
 metadata:
   name: image-mirror-custom
 spec:
   imageDigestMirrors:
-    - mirrors: [${acmd_mirror}"registry.stage.redhat.io/rhacm2"]
-      source: registry.redhat.io/rhacm2
-    - mirrors: [${acmd_mirror}"registry.stage.redhat.io/multicluster-engine"]
-      source: registry.redhat.io/multicluster-engine
-    - mirrors: [${acmd_mirror}"registry.stage.redhat.io/openshift4"]
-      source: registry.redhat.io/openshift4
-    - mirrors: [${acmd_mirror}"registry.stage.redhat.io/openshift5"]
-      source: registry.redhat.io/openshift5
-    - mirrors: ["registry.stage.redhat.io/gatekeeper"]
-      source: registry.redhat.io/gatekeeper
 EOF
+  for _repo in "${_repos[@]}"; do
+    if [[ "${INCLUDE_ACMD:-false}" == "true" ]]; then
+      case ${_repo} in
+        gatekeeper)
+          acmd_mirror=""
+          ;;
+        */*)
+          acmd_mirror="\"quay.io:443/acm-d/${_repo#*/}\", "
+          ;;
+        *)
+          acmd_mirror="\"quay.io:443/acm-d\", "
+          ;;
+      esac
+    fi
+    cat <<EOF
+    - source: registry.redhat.io/${_repo}
+      mirrors: [${acmd_mirror}"registry.stage.redhat.io/${_repo}"]
+EOF
+  done
+}
+
+# Applies ImageDigestMirrorSet for staged dev images
+function setup_image_mirrors() {
+  printlog info "Applying ImageDigestMirrorSet"
+  write_mirror_manifest | oc apply -f -
 }
 
 function create_catalog_sources() {
